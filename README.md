@@ -1,21 +1,33 @@
-### Test Description
-In the 'PaymentService.cs' file you will find a method for making a payment. At a high level the steps for making a payment are:
 
- - Lookup the account the payment is being made from
- - Check the account is in a valid state to make the payment
- - Deduct the payment amount from the account's balance and update the account in the database
- 
-What we’d like you to do is refactor the code with the following things in mind:  
- - Adherence to SOLID principals
- - Testability  
- - Readability 
 
-We’d also like you to add some unit tests to the ClearBank.DeveloperTest.Tests project to show how you would test the code that you’ve produced. The only specific ‘rules’ are:  
+### Flow Overview
 
- - The solution should build.
- - The tests should all pass.
- - You should not change the method signature of the MakePayment method.
+When `MakePayment` is called on `PaymentService`, the following steps are executed:
 
-You are free to use any frameworks/NuGet packages that you see fit.  
- 
-You should plan to spend around 1 to 3 hours to complete the exercise.
+1. `AccountStoreProvider` resolves the active data store. It reads the configured `PaymentOptions` (bound from the `"Payment"` configuration section) and returns either `AccountDataStore` or `BackupAccountDataStore` based on the `DataStoreType` value. Both implement `IAccountStore`, so the service is decoupled from the underlying choice.
+
+2. The account is retrieved via `GetAccount` using the debtor account number. If no account is found, a failure result with `ACCOUNT_NOT_FOUND` is returned.
+
+3. `PaymentValidatorFactory` is queried for a validator matching the request's `PaymentScheme`. The factory is constructed from the injected set of `IPaymentValidator` implementations (Bacs, FasterPayments, Chaps) and exposes them via a dictionary keyed by `Scheme`. If no validator is registered for the scheme, `UNKNOWN_SCHEME` is returned.
+
+4. The selected validator verifies that the account permits the scheme via `AllowedPaymentSchemes`, and applies any scheme-specific rules:
+   - Bacs — scheme flag only
+   - FasterPayments — scheme flag and sufficient balance
+   - Chaps — scheme flag and account status of `Live`
+
+   A failed check produces a `PaymentValidationResult` carrying the relevant `PaymentFailureReason`, which is propagated back as a failure result.
+
+5. On successful validation, the requested amount is deducted from the account balance and persisted via `UpdateAccount`. `MakePaymentResult.Success()` is returned.
+
+All dependencies are registered through `PaymentServiceCollectionExtensions.AddPaymentServices`, which binds `PaymentOptions` and registers the stores, provider, validators, factory, and service as singletons.
+
+Component interaction:
+
+```
+PaymentService
+  ├── IAccountStoreProvider ──► AccountDataStore | BackupAccountDataStore
+  │       (selected via PaymentOptions.DataStoreType)
+  └── IPaymentValidatorFactory ──► Bacs | FasterPayments | Chaps validator
+```
+
+Note: the balance update is a read-modify-write operation and is not transactional. Concurrent payments against the same account could result in lost updates. This matches the behaviour of the original implementation and was considered out of scope for the exercise.
